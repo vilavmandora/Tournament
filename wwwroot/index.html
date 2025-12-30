@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Live Score Client</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/microsoft-signalr/8.0.0/signalr.min.js"></script>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 20px; }
+        .score-display { background: #f0f0f0; padding: 20px; margin: 10px 0; border-radius: 5px; }
+        .connection-status { padding: 10px; margin: 10px 0; border-radius: 5px; }
+        .connected { background: #d4edda; color: #155724; }
+        .disconnected { background: #f8d7da; color: #721c24; }
+        button { margin: 5px; padding: 10px 15px; }
+        input { margin: 5px; padding: 8px; }
+    </style>
+</head>
+<body>
+    <h1>Live Score Client</h1>
+
+    <div id="connectionStatus" class="connection-status disconnected">
+        Disconnected
+    </div>
+
+    <div>
+        <h3>Connection Controls</h3>
+        <button id="connectBtn">Connect</button>
+        <button id="disconnectBtn" disabled>Disconnect</button>
+    </div>
+
+    <div>
+        <h3>Join Match</h3>
+        <input type="number" id="matchIdInput" placeholder="Match ID" value="1">
+        <button id="joinMatchBtn" disabled>Join Match</button>
+        <button id="leaveMatchBtn" disabled>Leave Match</button>
+    </div>
+
+    <div class="score-display">
+        <h3>Live Scores</h3>
+        <div id="scoresContainer">No scores received yet...</div>
+    </div>
+
+    <div class="score-display">
+        <h3>Match Events</h3>
+        <div id="eventsContainer">No events received yet...</div>
+    </div>
+
+    <script>
+        let connection;
+        let currentMatchId = null;
+
+        // Initialize SignalR connection
+        function initializeConnection() {
+            connection = new signalR.HubConnectionBuilder()
+                .withUrl("https://localhost:5001/gamehub") // Adjust URL as needed
+                .withAutomaticReconnect()
+                .build();
+
+            // Handle score updates
+            connection.on("ReceiveScoreUpdate", function (data) {
+                console.log("Score update received:", data);
+                displayScoreUpdate(data);
+            });
+
+            // Handle match events
+            connection.on("ReceiveMatchEvent", function (event) {
+                console.log("Match event received:", event);
+                displayMatchEvent(event);
+            });
+
+            // Handle live match updates
+            connection.on("ReceiveLiveMatchUpdate", function (matchData) {
+                console.log("Live match update received:", matchData);
+                displayLiveMatchUpdate(matchData);
+            });
+
+            // Handle group join/leave confirmations
+            connection.on("JoinedMatchGroup", function (matchId) {
+                console.log(`Joined match group: ${matchId}`);
+                updateUIForJoinedMatch(matchId);
+            });
+
+            connection.on("LeftMatchGroup", function (matchId) {
+                console.log(`Left match group: ${matchId}`);
+                updateUIForLeftMatch();
+            });
+
+            // Handle connection events
+            connection.onclose(() => {
+                updateConnectionStatus(false);
+            });
+
+            connection.onreconnecting(() => {
+                updateConnectionStatus(false, "Reconnecting...");
+            });
+
+            connection.onreconnected(() => {
+                updateConnectionStatus(true);
+                // Rejoin match group if we were in one
+                if (currentMatchId) {
+                    joinMatch(currentMatchId);
+                }
+            });
+        }
+
+        // Connect to SignalR hub
+        async function connect() {
+            try {
+                await connection.start();
+                updateConnectionStatus(true);
+                console.log("Connected to SignalR hub");
+            } catch (err) {
+                console.error("Error connecting:", err);
+                updateConnectionStatus(false, "Connection failed");
+            }
+        }
+
+        // Disconnect from SignalR hub
+        async function disconnect() {
+            try {
+                await connection.stop();
+                updateConnectionStatus(false);
+                updateUIForLeftMatch();
+                console.log("Disconnected from SignalR hub");
+            } catch (err) {
+                console.error("Error disconnecting:", err);
+            }
+        }
+
+        // Join a match group
+        async function joinMatch(matchId) {
+            try {
+                await connection.invoke("JoinMatchGroup", parseInt(matchId));
+                currentMatchId = parseInt(matchId);
+            } catch (err) {
+                console.error("Error joining match:", err);
+            }
+        }
+
+        // Leave current match group
+        async function leaveMatch() {
+            if (currentMatchId) {
+                try {
+                    await connection.invoke("LeaveMatchGroup", currentMatchId);
+                    currentMatchId = null;
+                } catch (err) {
+                    console.error("Error leaving match:", err);
+                }
+            }
+        }
+
+        // UI update functions
+        function updateConnectionStatus(connected, message = null) {
+            const statusDiv = document.getElementById("connectionStatus");
+            const connectBtn = document.getElementById("connectBtn");
+            const disconnectBtn = document.getElementById("disconnectBtn");
+            const joinBtn = document.getElementById("joinMatchBtn");
+            const leaveBtn = document.getElementById("leaveMatchBtn");
+
+            if (connected) {
+                statusDiv.className = "connection-status connected";
+                statusDiv.textContent = message || "Connected";
+                connectBtn.disabled = true;
+                disconnectBtn.disabled = false;
+                joinBtn.disabled = false;
+            } else {
+                statusDiv.className = "connection-status disconnected";
+                statusDiv.textContent = message || "Disconnected";
+                connectBtn.disabled = false;
+                disconnectBtn.disabled = true;
+                joinBtn.disabled = true;
+                leaveBtn.disabled = true;
+            }
+        }
+
+        function updateUIForJoinedMatch(matchId) {
+            document.getElementById("leaveMatchBtn").disabled = false;
+            document.getElementById("joinMatchBtn").disabled = true;
+            document.getElementById("matchIdInput").value = matchId;
+        }
+
+        function updateUIForLeftMatch() {
+            document.getElementById("leaveMatchBtn").disabled = true;
+            document.getElementById("joinMatchBtn").disabled = false;
+            currentMatchId = null;
+        }
+
+        function displayScoreUpdate(data) {
+            const container = document.getElementById("scoresContainer");
+            const scoreDiv = document.createElement("div");
+            scoreDiv.innerHTML = `
+                <strong>Match ${data.matchId}</strong> -
+                Player ${data.playerId}: ${data.score} points
+                <em>(${new Date(data.timestamp).toLocaleTimeString()})</em>
+            `;
+            container.insertBefore(scoreDiv, container.firstChild);
+        }
+
+        function displayMatchEvent(event) {
+            const container = document.getElementById("eventsContainer");
+            const eventDiv = document.createElement("div");
+            eventDiv.innerHTML = `
+                <strong>${event.eventType}</strong> -
+                ${event.eventDescription}
+                <em>Minute ${event.minute}</em>
+            `;
+            container.insertBefore(eventDiv, container.firstChild);
+        }
+
+        function displayLiveMatchUpdate(matchData) {
+            // Update the entire match display with live data
+            console.log("Live match update:", matchData);
+            // Implement full match display update here
+        }
+
+        // Event listeners
+        document.getElementById("connectBtn").addEventListener("click", connect);
+        document.getElementById("disconnectBtn").addEventListener("click", disconnect);
+        document.getElementById("joinMatchBtn").addEventListener("click", () => {
+            const matchId = document.getElementById("matchIdInput").value;
+            if (matchId) {
+                joinMatch(matchId);
+            }
+        });
+        document.getElementById("leaveMatchBtn").addEventListener("click", leaveMatch);
+
+        // Initialize on page load
+        document.addEventListener("DOMContentLoaded", function() {
+            initializeConnection();
+        });
+    </script>
+</body>
+</html>
+
+
+
+
+
